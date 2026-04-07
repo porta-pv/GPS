@@ -732,37 +732,81 @@ function toast(msg) {
 }
 
 // ─────────────────────────────────────────────
-//  PWA
+//  PWA — كشف حالة التثبيت بشكل ذكي
 // ─────────────────────────────────────────────
 let deferredPrompt = null;
 
-const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) && !window.MSStream;
-const isStandalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+const isIOS        = /iphone|ipad|ipod/i.test(navigator.userAgent) && !window.MSStream;
+const isStandalone = window.matchMedia('(display-mode: standalone)').matches
+                     || navigator.standalone === true;
 
-window.addEventListener('beforeinstallprompt', e => {
-  e.preventDefault();
-  deferredPrompt = e;
-  // Show banner after 3 seconds
-  setTimeout(showBanner, 3000);
-  document.getElementById('header-pwa-btn').hidden = false;
-});
+// ── تحديد الحالة الحالية ──
+// الحالات الممكنة: 'installed' | 'installable' | 'ios' | 'unsupported'
+function getPWAState() {
+  if (isStandalone)   return 'installed';   // يعمل كتطبيق مثبّت فعلاً
+  if (deferredPrompt) return 'installable'; // Android/Chrome — يمكن التثبيت
+  if (isIOS)          return 'ios';         // iOS — يحتاج دليل يدوي
+  return 'unsupported';                     // متصفح لا يدعم PWA
+}
 
+// ── تحديث زر الهيدر بناءً على الحالة ──
+function updateHeaderBtn() {
+  const btn = document.getElementById('header-pwa-btn');
+  const state = getPWAState();
+
+  if (state === 'installed') {
+    btn.hidden   = false;
+    btn.textContent = '✅ مثبّت';
+    btn.style.background    = 'rgba(0,229,160,0.15)';
+    btn.style.color         = 'var(--success)';
+    btn.style.borderColor   = 'rgba(0,229,160,0.3)';
+    btn.style.cursor        = 'default';
+    btn.onclick = () => toast('✅ التطبيق مثبّت بالفعل على جهازك');
+  } else if (state === 'installable' || state === 'ios') {
+    btn.hidden   = false;
+    btn.textContent = '📲 تثبيت';
+    btn.style.background  = '';
+    btn.style.color       = '';
+    btn.style.borderColor = '';
+    btn.style.cursor      = 'pointer';
+    btn.onclick = promptInstall;
+  } else {
+    btn.hidden = true; // لا يدعم PWA — أخفِ الزر
+  }
+}
+
+// ── البانر السفلي ──
 function showBanner() {
   if (isStandalone) return;
-  document.getElementById('pwa-banner').classList.add('visible');
+  const state = getPWAState();
+
+  if (state === 'installable') {
+    const banner = document.getElementById('pwa-banner');
+    // تحديث نص البانر ليعكس الحالة
+    banner.querySelector('.pwa-title').textContent = 'ثبّت التطبيق على جهازك';
+    banner.querySelector('.pwa-desc').textContent  = 'استمتع بتجربة أسرع وأفضل دون الحاجة للمتصفح';
+    banner.classList.add('visible');
+  } else if (state === 'ios') {
+    document.getElementById('ios-guide').classList.add('visible');
+  }
 }
 
 function dismissBanner() {
   document.getElementById('pwa-banner').classList.remove('visible');
+  // احفظ قرار الرفض حتى لا يظهر مرة أخرى في نفس الجلسة
+  sessionStorage.setItem('pwa-dismissed', '1');
 }
 
 function promptInstall() {
-  if (deferredPrompt) {
+  const state = getPWAState();
+  if (state === 'installed') {
+    toast('✅ التطبيق مثبّت بالفعل على جهازك');
+  } else if (state === 'installable') {
     doInstall();
-  } else if (isIOS) {
+  } else if (state === 'ios') {
     document.getElementById('ios-guide').classList.add('visible');
   } else {
-    toast('المتصفح لا يدعم التثبيت المباشر، جرب Chrome');
+    toast('المتصفح لا يدعم التثبيت المباشر، جرّب Chrome');
   }
 }
 
@@ -771,21 +815,58 @@ async function doInstall() {
   dismissBanner();
   deferredPrompt.prompt();
   const { outcome } = await deferredPrompt.userChoice;
-  toast(outcome === 'accepted' ? '🎉 تم تثبيت التطبيق بنجاح!' : 'تم إلغاء التثبيت');
-  deferredPrompt = null;
-  document.getElementById('header-pwa-btn').hidden = true;
+  if (outcome === 'accepted') {
+    toast('🎉 تم تثبيت التطبيق بنجاح!');
+    deferredPrompt = null;
+    // بعد التثبيت يصبح isStandalone = true في التشغيل القادم
+    // لكن في نفس الجلسة نحدّث الزر يدوياً
+    const btn = document.getElementById('header-pwa-btn');
+    btn.textContent = '✅ مثبّت';
+    btn.style.background  = 'rgba(0,229,160,0.15)';
+    btn.style.color       = 'var(--success)';
+    btn.style.borderColor = 'rgba(0,229,160,0.3)';
+    btn.style.cursor      = 'default';
+    btn.onclick = () => toast('✅ التطبيق مثبّت بالفعل على جهازك');
+  } else {
+    toast('تم إلغاء التثبيت');
+    deferredPrompt = null;
+    updateHeaderBtn();
+  }
 }
 
 function closeIosGuide() {
   document.getElementById('ios-guide').classList.remove('visible');
 }
 
-// Show iOS guide if on iOS and not standalone
-if (isIOS && !isStandalone) {
-  setTimeout(() => {
-    document.getElementById('ios-guide').classList.add('visible');
-    document.getElementById('header-pwa-btn').hidden = false;
-  }, 3000);
+// ── الاستماع لحدث التثبيت المتاح (Android/Chrome) ──
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault();
+  deferredPrompt = e;
+  updateHeaderBtn();
+  if (!sessionStorage.getItem('pwa-dismissed')) {
+    setTimeout(showBanner, 3000);
+  }
+});
+
+// ── الاستماع لحدث اكتمال التثبيت ──
+window.addEventListener('appinstalled', () => {
+  deferredPrompt = null;
+  updateHeaderBtn();
+  toast('🎉 تم تثبيت التطبيق بنجاح!');
+  document.getElementById('pwa-banner').classList.remove('visible');
+});
+
+// ── التشغيل الأولي ──
+if (isStandalone) {
+  // يعمل كـ PWA مثبّت → حدّث الزر فوراً
+  updateHeaderBtn();
+} else if (isIOS) {
+  // iOS → أظهر الزر وانتظر 3 ثواني
+  document.getElementById('header-pwa-btn').hidden = false;
+  updateHeaderBtn();
+  if (!sessionStorage.getItem('pwa-dismissed')) {
+    setTimeout(showBanner, 3000);
+  }
 }
 
 // ─────────────────────────────────────────────
